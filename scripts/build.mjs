@@ -78,11 +78,12 @@ function writeHtml() {
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#151c22" />
+    <meta name="theme-color" content="#005257" />
     <link rel="manifest" href="/manifest.webmanifest" />
-    <link rel="icon" href="/icon.svg" />
+    <link rel="icon" type="image/png" href="/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icon-192.png" />
     <link rel="stylesheet" href="/assets/main.css" />
-    <title>App Plomeria</title>
+    <title>Plome-APP</title>
   </head>
   <body>
     <div id="root"></div>
