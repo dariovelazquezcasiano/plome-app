@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">App Plomeria</string>
+    <string name="title_activity_main">App Plomeria</string>
+    <string name="package_name">com.local.appplomeria</string>
+    <string name="custom_url_scheme">com.local.appplomeria</string>
+</resources>
