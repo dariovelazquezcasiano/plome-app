@@ -367,9 +367,14 @@ button {
   padding: 12px;
   cursor: pointer;
   display: grid;
-  grid-template-columns: 52px 1fr 28px;
+  grid-template-columns: 52px minmax(0, 1fr) 42px 28px;
   gap: 12px;
   align-items: center;
+}
+
+.package-card.is-done {
+  background: #d9f2df;
+  border-color: #8bc99a;
 }
 
 .package-icon {
@@ -417,6 +422,28 @@ button {
   color: var(--muted);
   font-size: 24px;
   justify-self: end;
+}
+
+.package-check-button {
+  width: 42px;
+  height: 42px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  color: var(--ink);
+  background: #ffffff;
+  display: grid;
+  place-items: center;
+}
+
+.package-check-button ion-icon {
+  font-size: 24px;
+}
+
+.package-check-button[aria-pressed="true"] {
+  color: #ffffff;
+  background: #16803a;
+  border-color: #0b5f29;
+  box-shadow: 0 0 0 3px rgba(22, 128, 58, 0.16);
 }
 
 .row-actions {
@@ -514,7 +541,7 @@ button {
 
 .detail-actions {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -536,6 +563,24 @@ button {
 .package-action-button ion-icon {
   flex: 0 0 auto;
   font-size: 22px;
+}
+
+.bulk-action {
+  color: #166534;
+  background: #e9f7ec;
+  border-color: #9ad5a7;
+}
+
+.bulk-action.is-complete {
+  color: #8b2424;
+  background: #fff0f0;
+  border-color: #e2a3a3;
+}
+
+.bulk-action:disabled {
+  color: var(--muted);
+  background: #edf1f4;
+  border-color: transparent;
 }
 
 .tube-action {
@@ -1097,7 +1142,7 @@ button {
   .package-card {
     min-height: 68px;
     padding: 9px 10px;
-    grid-template-columns: 42px minmax(0, 1fr) 20px;
+    grid-template-columns: 42px minmax(0, 1fr) 38px 20px;
     gap: 9px;
   }
 
@@ -1123,6 +1168,15 @@ button {
 
   .package-chevron {
     font-size: 20px;
+  }
+
+  .package-check-button {
+    width: 38px;
+    height: 38px;
+  }
+
+  .package-check-button ion-icon {
+    font-size: 22px;
   }
 
   .piece-row {

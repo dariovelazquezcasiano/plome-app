@@ -1,7 +1,7 @@
 import { ChangeEvent, FocusEvent, FormEvent, TouchEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { IonAlert, IonApp, IonIcon, IonSpinner } from '@ionic/react';
 import { App as CapacitorApp } from '@capacitor/app';
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { Share } from '@capacitor/share';
 import {
@@ -53,7 +53,9 @@ import {
   inchesToMillimeters,
   millimetersToInches,
   parseInches,
+  thousandthsToInches,
 } from './utils/conversions';
+import { createPortableBackupArchive, readPortableBackupArchive } from './utils/portableBackup';
 
 type ConfirmState = {
   header: string;
@@ -101,6 +103,12 @@ type PendingImport = {
   fileName: string;
 };
 
+type IncomingBackupPlugin = {
+  readIncomingFile(): Promise<{ name: string; data: string }>;
+};
+
+const IncomingBackup = registerPlugin<IncomingBackupPlugin>('IncomingBackup');
+
 type TouchPoint = {
   x: number;
   y: number;
@@ -115,7 +123,7 @@ type TouchGestureState = {
 };
 
 const HISTORY_KEY = 'app-plomeria-conversion-history';
-const HISTORY_LIMIT = 3;
+const HISTORY_LIMIT = 2;
 const HISTORY_DEBOUNCE_MS = 2500;
 
 export default function App() {
@@ -136,7 +144,63 @@ export default function App() {
   const [designSheetOpen, setDesignSheetOpen] = useState(false);
   const [designViewerOpen, setDesignViewerOpen] = useState(false);
   const [showEditControls, setShowEditControls] = useState(false);
+  const [incomingBackup, setIncomingBackup] = useState<PendingImport | null>(null);
+  const [incomingBackupError, setIncomingBackupError] = useState('');
   const hardwareBackActionRef = useRef<() => boolean>(() => false);
+
+  useEffect(() => {
+    if (Capacitor.getPlatform() !== 'android') return;
+
+    let disposed = false;
+    let removeListener: (() => Promise<void>) | null = null;
+    let handledUrl = '';
+
+    const openIncomingBackup = async (url: string) => {
+      let scheme = '';
+      try {
+        scheme = new URL(url).protocol;
+      } catch {
+        return;
+      }
+      if (disposed || handledUrl === url || (scheme !== 'content:' && scheme !== 'file:')) return;
+      handledUrl = url;
+
+      try {
+        const incoming = await IncomingBackup.readIncomingFile();
+        if (disposed) return;
+        setIncomingBackupError('');
+        setIncomingBackup({ bytes: base64ToUint8Array(incoming.data), fileName: incoming.name });
+        setActiveTab('settings');
+      } catch (cause) {
+        if (disposed) return;
+        setIncomingBackup(null);
+        setIncomingBackupError('No se pudo leer el respaldo recibido. Intenta tocar el archivo otra vez desde WhatsApp.');
+        setActiveTab('settings');
+        console.error('No se pudo abrir el respaldo recibido', cause);
+      } finally {
+        if (handledUrl === url) handledUrl = '';
+      }
+    };
+
+    void CapacitorApp.addListener('appUrlOpen', ({ url }) => {
+      void openIncomingBackup(url);
+    }).then((listener) => {
+      if (disposed) {
+        void listener.remove();
+        return;
+      }
+      removeListener = () => listener.remove();
+    });
+
+    void CapacitorApp.getLaunchUrl().then((launch) => {
+      if (launch?.url) void openIncomingBackup(launch.url);
+    });
+
+    return () => {
+      disposed = true;
+      if (removeListener) void removeListener();
+    };
+  }, []);
 
   useEffect(() => {
     hardwareBackActionRef.current = () => {
@@ -447,6 +511,9 @@ export default function App() {
                 packages={packages}
                 onSelect={(id) => setSelectedPackageId(id)}
                 onCreate={() => setPackageForm({ mode: 'create', name: '' })}
+                onToggleDone={(item) =>
+                  runMutation((database) => database.togglePackageDone(item.id, !item.done))
+                }
               />
             ) : (
               <PackageDetailScreen
@@ -503,6 +570,20 @@ export default function App() {
                 onTogglePieceCut={(piece) =>
                   runMutation((database) => database.togglePieceCut(piece.id, !piece.cutDone))
                 }
+                onToggleAllPieces={() => {
+                  const pieces = selectedPackage.groups.flatMap((group) => group.pieces);
+                  if (pieces.length === 0) return;
+                  const allDone = pieces.every((piece) => piece.cutDone);
+                  askConfirm({
+                    header: allDone ? 'Desmarcar piezas' : 'Marcar piezas',
+                    message: allDone
+                      ? 'Se quitará la marca de todas las piezas de este paquete.'
+                      : 'Se marcarán como hechas todas las piezas de este paquete.',
+                    confirmText: allDone ? 'Desmarcar' : 'Marcar',
+                    destructive: allDone,
+                    onConfirm: () => runMutation((database) => database.setAllPiecesCut(selectedPackage.id, !allDone)),
+                  });
+                }}
               />
             )}
           </div>
@@ -511,6 +592,9 @@ export default function App() {
             <div className="tab-view" hidden={activeTab !== 'settings'}>
               <SettingsScreen
                 db={db}
+                incomingImport={incomingBackup}
+                incomingImportError={incomingBackupError}
+                onIncomingImportHandled={() => setIncomingBackup(null)}
                 onImport={() => {
                   loadPackages(db);
                   setSelectedPackageId(null);
@@ -635,6 +719,8 @@ export default function App() {
 function ConverterScreen() {
   const [inchesText, setInchesText] = useState('2 1/2');
   const [millimetersText, setMillimetersText] = useState('63.5');
+  const [thousandthsText, setThousandthsText] = useState('');
+  const [thousandthsInchesText, setThousandthsInchesText] = useState('');
   const [history, setHistory] = useState<ConversionHistoryItem[]>(() => readHistory());
   const commitTimer = useRef<number | null>(null);
 
@@ -706,6 +792,11 @@ function ConverterScreen() {
     const nextInches = formatFractionInches(inches);
     setInchesText(nextInches);
     if (inches !== null && value.trim() && nextInches) scheduleCommit(nextInches, value);
+  };
+
+  const handleThousandths = (value: string) => {
+    setThousandthsText(value);
+    setThousandthsInchesText(formatFractionInches(thousandthsToInches(value)));
   };
 
   return (
@@ -791,6 +882,36 @@ function ConverterScreen() {
           ))}
         </div>
       </div>
+
+      <div className="converter-card">
+        <div className="section-heading">
+          <IonIcon icon={calculatorOutline} />
+          <h2>Milésimas a pulgadas</h2>
+        </div>
+        <div className="converter-grid">
+          <div className="field">
+            <label htmlFor="converter-thousandths">Milésimas</label>
+            <input
+              id="converter-thousandths"
+              value={thousandthsText}
+              inputMode="decimal"
+              autoComplete="off"
+              placeholder="1.500"
+              onFocus={selectInputValue}
+              onChange={(event) => handleThousandths(event.target.value)}
+            />
+          </div>
+          <div className="field converter-field-highlight">
+            <label htmlFor="converter-thousandths-inches">Pulgadas</label>
+            <input
+              id="converter-thousandths-inches"
+              value={thousandthsInchesText}
+              readOnly
+              placeholder="1 1/2"
+            />
+          </div>
+        </div>
+      </div>
     </section>
   );
 }
@@ -799,10 +920,12 @@ function PackagesScreen({
   packages,
   onSelect,
   onCreate,
+  onToggleDone,
 }: {
   packages: PackageSummary[];
   onSelect: (id: number) => void;
   onCreate: () => void;
+  onToggleDone: (item: PackageSummary) => void;
 }) {
   const [query, setQuery] = useState('');
   const filteredPackages = useMemo(() => {
@@ -826,7 +949,7 @@ function PackagesScreen({
       <div className="package-list">
         {filteredPackages.length === 0 && <EmptyState title="Sin paquetes" />}
         {filteredPackages.map((item) => (
-          <article className="package-card" key={item.id} onClick={() => onSelect(item.id)}>
+          <article className={`package-card ${item.done ? 'is-done' : ''}`} key={item.id} onClick={() => onSelect(item.id)}>
             <div className="package-icon">
               <IonIcon icon={funnelOutline} />
             </div>
@@ -836,6 +959,19 @@ function PackagesScreen({
                 {item.groupCount} tubos | {item.pieceCount} piezas
               </p>
             </div>
+            <button
+              className="package-check-button"
+              type="button"
+              title={item.done ? 'Marcar pendiente' : 'Marcar hecho'}
+              aria-label={item.done ? `Marcar ${item.name} como pendiente` : `Marcar ${item.name} como hecho`}
+              aria-pressed={item.done}
+              onClick={(event) => {
+                event.stopPropagation();
+                onToggleDone(item);
+              }}
+            >
+              <IonIcon icon={checkmarkCircleOutline} />
+            </button>
             <IonIcon className="package-chevron" icon={chevronForwardOutline} />
           </article>
         ))}
@@ -857,6 +993,7 @@ function PackageDetailScreen({
   onEditPiece,
   onDeletePiece,
   onTogglePieceCut,
+  onToggleAllPieces,
 }: {
   item: PlumbingPackage;
   showEditControls: boolean;
@@ -870,7 +1007,11 @@ function PackageDetailScreen({
   onEditPiece: (piece: PipePiece) => void;
   onDeletePiece: (piece: PipePiece) => void;
   onTogglePieceCut: (piece: PipePiece) => void;
+  onToggleAllPieces: () => void;
 }) {
+  const allPieces = item.groups.flatMap((group) => group.pieces);
+  const hasPieces = allPieces.length > 0;
+  const allPiecesDone = hasPieces && allPieces.every((piece) => piece.cutDone);
   const totalPieces = item.groups.reduce(
     (total, group) => total + group.pieces.reduce((pieces, piece) => pieces + piece.quantity, 0),
     0,
@@ -911,6 +1052,16 @@ function PackageDetailScreen({
         >
           <IonIcon icon={showEditControls ? eyeOffOutline : eyeOutline} />
           {showEditControls ? 'Limpio' : 'Editar'}
+        </button>
+        <button
+          className={`package-action-button bulk-action ${allPiecesDone ? 'is-complete' : ''}`}
+          type="button"
+          title={allPiecesDone ? 'Desmarcar todas las piezas' : 'Marcar todas las piezas'}
+          disabled={!hasPieces}
+          onClick={onToggleAllPieces}
+        >
+          <IonIcon icon={checkmarkCircleOutline} />
+          Todo
         </button>
       </div>
 
@@ -988,10 +1139,16 @@ function PackageDetailScreen({
 
 function SettingsScreen({
   db,
+  incomingImport,
+  incomingImportError,
+  onIncomingImportHandled,
   onImport,
   onResetExamples,
 }: {
   db: PlumbingDb;
+  incomingImport: PendingImport | null;
+  incomingImportError: string;
+  onIncomingImportHandled: () => void;
   onImport: () => void;
   onResetExamples: () => void;
 }) {
@@ -999,13 +1156,24 @@ function SettingsScreen({
   const [status, setStatus] = useState<TransferStatus | null>(null);
   const [pendingImport, setPendingImport] = useState<PendingImport | null>(null);
 
+  useEffect(() => {
+    if (!incomingImport) return;
+    setPendingImport(incomingImport);
+    onIncomingImportHandled();
+  }, [incomingImport, onIncomingImportHandled]);
+
+  useEffect(() => {
+    if (incomingImportError) setStatus({ kind: 'error', message: incomingImportError });
+  }, [incomingImportError]);
+
   const exportDatabase = async () => {
     setStatus({ kind: 'working', message: 'Preparando respaldo' });
 
     try {
-      const bytes = db.exportBytes();
-      const stats = db.verifyExportBytes(bytes);
-      const fileName = `plome-app-respaldo-${new Date().toISOString().slice(0, 10)}.sqlite`;
+      const packages = db.exportPortablePackages();
+      const bytes = await createPortableBackupArchive(packages);
+      const stats = db.getBackupStats();
+      const fileName = `plome-app-respaldo-${new Date().toISOString().slice(0, 10)}.tar.gz`;
 
       if (Capacitor.isNativePlatform()) {
         const file = await Filesystem.writeFile({
@@ -1014,13 +1182,11 @@ function SettingsScreen({
           directory: Directory.Cache,
         });
         await Share.share({
-          title: 'Respaldo Plome-APP',
-          text: formatBackupStats(stats),
-          url: file.uri,
+          files: [file.uri],
           dialogTitle: 'Guardar o compartir respaldo',
         });
       } else {
-        downloadDatabase(bytes, fileName);
+        downloadBackup(bytes, fileName, 'application/gzip');
       }
 
       setStatus({ kind: 'success', message: `Respaldo listo: ${formatBackupStats(stats)}` });
@@ -1060,7 +1226,7 @@ function SettingsScreen({
     setStatus({ kind: 'working', message: 'Validando e importando respaldo' });
 
     try {
-      const stats = await db.importBytes(nextImport.bytes);
+      const stats = await db.importPortablePackages(await readPortableBackupArchive(nextImport.bytes));
       onImport();
       setStatus({ kind: 'success', message: `Importacion completa: ${formatBackupStats(stats)}` });
     } catch (cause) {
@@ -1081,7 +1247,7 @@ function SettingsScreen({
         <div className="settings-list">
           <div>
             <span>Historial</span>
-            <strong>3 conversiones</strong>
+            <strong>2 conversiones</strong>
           </div>
         </div>
       </div>
@@ -1130,7 +1296,7 @@ function SettingsScreen({
         ref={fileInputRef}
         className="hidden-input"
         type="file"
-        accept=".sqlite,.db,application/x-sqlite3,application/vnd.sqlite3"
+        accept=".tar.gz,.tgz,application/gzip,application/x-gzip,application/x-compressed-tar"
         onChange={selectImportFile}
       />
 
@@ -1701,9 +1867,9 @@ function canStoreConversion(inches: string, millimeters: string): boolean {
   );
 }
 
-function downloadDatabase(bytes: Uint8Array, fileName: string): void {
+function downloadBackup(bytes: Uint8Array, fileName: string, mimeType: string): void {
   const body = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-  const blob = new Blob([body], { type: 'application/x-sqlite3' });
+  const blob = new Blob([body], { type: mimeType });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -1723,6 +1889,17 @@ function uint8ArrayToBase64(bytes: Uint8Array): string {
   }
 
   return window.btoa(binary);
+}
+
+function base64ToUint8Array(value: string): Uint8Array {
+  const binary = window.atob(value);
+  const bytes = new Uint8Array(binary.length);
+
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+
+  return bytes;
 }
 
 function formatBackupStats(stats: DatabaseBackupStats): string {

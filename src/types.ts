@@ -5,6 +5,7 @@ export type PackageSummary = {
   name: string;
   groupCount: number;
   pieceCount: number;
+  done: boolean;
   updatedAt: string;
 };
 
@@ -12,6 +13,7 @@ export type PlumbingPackage = {
   id: number;
   name: string;
   notes: string;
+  done: boolean;
   design: PackageDesign | null;
   groups: PipeGroup[];
   updatedAt: string;

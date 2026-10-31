@@ -48,6 +48,14 @@ export function millimetersToInches(input: string): number | null {
   return millimeters / MM_PER_INCH;
 }
 
+export function thousandthsToInches(input: string): number | null {
+  const value = input.trim().replace(',', '.');
+  if (!/^\d+(?:\.\d{0,3})?$/.test(value)) return null;
+
+  const inches = Number(value);
+  return Number.isFinite(inches) ? inches : null;
+}
+
 export function formatMillimeters(value: number | null): string {
   if (value === null || !Number.isFinite(value)) return '';
   return trimNumber(value, 2);

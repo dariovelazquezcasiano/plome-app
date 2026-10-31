@@ -91,6 +91,7 @@ export class PlumbingDb {
         SELECT
           p.id,
           p.name,
+          p.done AS done,
           p.updated_at AS updatedAt,
           COUNT(DISTINCT g.id) AS groupCount,
           COUNT(pc.id) AS pieceCount
@@ -105,7 +106,7 @@ export class PlumbingDb {
 
   getPackage(id: number): PlumbingPackage | null {
     const packages = this.query<Omit<PlumbingPackage, 'groups'>>(
-      'SELECT id, name, notes, updated_at AS updatedAt FROM packages WHERE id = ?',
+      'SELECT id, name, notes, done AS done, updated_at AS updatedAt FROM packages WHERE id = ?',
       [id],
     );
 
@@ -166,6 +167,11 @@ export class PlumbingDb {
 
   async updatePackage(id: number, name: string): Promise<void> {
     this.database.run('UPDATE packages SET name = ?, updated_at = ? WHERE id = ?', [name.trim(), timestamp(), id]);
+    await this.persist();
+  }
+
+  async togglePackageDone(packageId: number, done: boolean): Promise<void> {
+    this.database.run('UPDATE packages SET done = ? WHERE id = ?', [done ? 1 : 0, packageId]);
     await this.persist();
   }
 
@@ -291,6 +297,20 @@ export class PlumbingDb {
     await this.persist();
   }
 
+  async setAllPiecesCut(packageId: number, cutDone: boolean): Promise<void> {
+    this.database.run(
+      `
+        UPDATE pieces
+        SET cut_done = ?
+        WHERE group_id IN (
+          SELECT id FROM pipe_groups WHERE package_id = ?
+        )
+      `,
+      [cutDone ? 1 : 0, packageId],
+    );
+    await this.persist();
+  }
+
   getPackageDesign(packageId: number): PackageDesign | null {
     return (
       this.query<PackageDesign>(
@@ -329,71 +349,77 @@ export class PlumbingDb {
     await this.persist();
   }
 
-  exportBytes(): Uint8Array {
-    return this.database.export();
+  exportPortablePackages(): PlumbingPackage[] {
+    return this.listPackages().flatMap((item) => {
+      const fullPackage = this.getPackage(item.id);
+      return fullPackage ? [fullPackage] : [];
+    });
   }
 
   getBackupStats(): DatabaseBackupStats {
     return getDatabaseStats(this.database);
   }
 
-  verifyExportBytes(bytes: Uint8Array): DatabaseBackupStats {
-    let exportedDatabase: Database;
+  async importPortablePackages(packages: PlumbingPackage[]): Promise<DatabaseBackupStats> {
+    if (!Array.isArray(packages)) throw new Error('El respaldo no contiene una lista de paquetes');
+
+    const importedDatabase = new this.SQL.Database();
+    const importedService = new PlumbingDb(this.SQL, importedDatabase);
 
     try {
-      exportedDatabase = new this.SQL.Database(bytes);
-    } catch {
-      throw new Error('No se pudo verificar el respaldo generado');
-    }
+      importedService.migrate();
 
-    try {
-      validateImportedDatabase(exportedDatabase);
-      const currentStats = this.getBackupStats();
-      const exportedStats = getDatabaseStats(exportedDatabase);
-      const currentDesignSize = getDesignDataSize(this.database);
-      const exportedDesignSize = getDesignDataSize(exportedDatabase);
+      for (const item of packages) {
+        if (!isPositiveId(item.id) || typeof item.name !== 'string' || !Array.isArray(item.groups)) {
+          throw new Error('El respaldo contiene un paquete invalido');
+        }
+        const updatedAt = typeof item.updatedAt === 'string' ? item.updatedAt : timestamp();
+        importedDatabase.run(
+          'INSERT INTO packages (id, name, notes, created_at, updated_at) VALUES (?, ?, ?, ?, ?)',
+          [item.id, item.name, typeof item.notes === 'string' ? item.notes : '', updatedAt, updatedAt],
+        );
+        importedDatabase.run('UPDATE packages SET done = ? WHERE id = ?', [item.done ? 1 : 0, item.id]);
 
-      if (
-        JSON.stringify(currentStats) !== JSON.stringify(exportedStats) ||
-        currentDesignSize !== exportedDesignSize
-      ) {
-        throw new Error('El respaldo generado no contiene todos los datos');
+        for (const group of item.groups) {
+          if (!isPositiveId(group.id) || group.packageId !== item.id || !Array.isArray(group.pieces)) {
+            throw new Error('El respaldo contiene un tubo invalido');
+          }
+          importedDatabase.run(
+            'INSERT INTO pipe_groups (id, package_id, pipe_size, sort_order) VALUES (?, ?, ?, ?)',
+            [group.id, item.id, group.pipeSize, group.sortOrder],
+          );
+
+          for (const piece of group.pieces) {
+            if (!isPositiveId(piece.id) || piece.groupId !== group.id) {
+              throw new Error('El respaldo contiene una pieza invalida');
+            }
+            importedDatabase.run(
+              'INSERT INTO pieces (id, group_id, name, quantity, length_inches, cut_done, sort_order) VALUES (?, ?, ?, ?, ?, ?, ?)',
+              [piece.id, group.id, piece.name, piece.quantity, piece.lengthInches, piece.cutDone ? 1 : 0, piece.sortOrder],
+            );
+          }
+        }
+
+        if (item.design) {
+          if (!item.design.dataUrl.startsWith('data:image/')) {
+            throw new Error('Una imagen del respaldo no es valida');
+          }
+          importedDatabase.run(
+            'INSERT INTO attachments (id, package_id, file_name, file_type, stored_path, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+            [item.design.id, item.id, item.design.fileName, item.design.fileType, item.design.dataUrl, item.design.createdAt],
+          );
+        }
       }
 
-      return exportedStats;
-    } finally {
-      exportedDatabase.close();
-    }
-  }
-
-  async importBytes(bytes: Uint8Array): Promise<DatabaseBackupStats> {
-    if (bytes.byteLength === 0) {
-      throw new Error('El archivo de respaldo esta vacio');
-    }
-
-    let importedDatabase: Database;
-
-    try {
-      importedDatabase = new this.SQL.Database(bytes);
-    } catch {
-      throw new Error('El archivo no es una base SQLite valida');
-    }
-
-    const previousDatabase = this.database;
-
-    try {
       validateImportedDatabase(importedDatabase);
+      const stats = getDatabaseStats(importedDatabase);
+      await replaceDatabaseBytes(importedDatabase.export());
+      this.database.close();
       this.database = importedDatabase;
-      this.migrate();
-      const stats = this.getBackupStats();
-      const normalizedBytes = this.database.export();
-      await replaceDatabaseBytes(normalizedBytes);
-      previousDatabase.close();
       return stats;
     } catch (cause) {
-      this.database = previousDatabase;
       importedDatabase.close();
-      throw cause instanceof Error ? cause : new Error('No se pudo importar el respaldo');
+      throw cause instanceof Error ? cause : new Error('No se pudo importar el respaldo comprimido');
     }
   }
 
@@ -405,7 +431,8 @@ export class PlumbingDb {
         name TEXT NOT NULL,
         notes TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        done INTEGER NOT NULL DEFAULT 0
       );
 
       CREATE TABLE IF NOT EXISTS pipe_groups (
@@ -437,6 +464,7 @@ export class PlumbingDb {
         FOREIGN KEY (package_id) REFERENCES packages(id) ON DELETE CASCADE
       );
     `);
+    this.ensureColumn('packages', 'done', 'INTEGER NOT NULL DEFAULT 0');
     this.ensureColumn('pieces', 'cut_done', 'INTEGER NOT NULL DEFAULT 0');
   }
 
@@ -503,10 +531,6 @@ function countDatabaseRows(database: Database, table: string): number {
   return Number(database.exec(`SELECT COUNT(*) FROM ${table}`)[0]?.values[0]?.[0] ?? 0);
 }
 
-function getDesignDataSize(database: Database): number {
-  return Number(database.exec('SELECT COALESCE(SUM(LENGTH(stored_path)), 0) FROM attachments')[0]?.values[0]?.[0] ?? 0);
-}
-
 function validateImportedDatabase(database: Database): void {
   const integrity = database.exec('PRAGMA integrity_check')[0]?.values[0]?.[0];
   if (integrity !== 'ok') {
@@ -545,4 +569,8 @@ function validateImportedDatabase(database: Database): void {
 
 function timestamp(): string {
   return new Date().toISOString();
+}
+
+function isPositiveId(value: unknown): value is number {
+  return Number.isInteger(value) && Number(value) > 0;
 }

@@ -22,6 +22,25 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\\.tgz" />
+                <data android:scheme="content" android:mimeType="*/*" android:pathPattern=".*\\.tar\\.gz" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.tgz" />
+                <data android:scheme="file" android:mimeType="*/*" android:pathPattern=".*\\.tar\\.gz" />
+            </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/gzip" />
+                <data android:mimeType="application/x-gzip" />
+                <data android:mimeType="application/x-compressed-tar" />
+            </intent-filter>
+
         </activity>
 
         <provider
